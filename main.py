@@ -4,9 +4,10 @@ import os
 os.environ["PGCLIENTENCODING"] = "utf-8"
 
 from database import Database
-from PyQt6.QtWidgets import QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QScrollArea, QPushButton, QComboBox, QLineEdit, QStackedWidget, QMessageBox,QListView,QDialog
+from PyQt6.QtWidgets import QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QScrollArea, QPushButton, QComboBox, QLineEdit, QStackedWidget, QMessageBox,QListView,QDialog,QTableWidget,QHeaderView,QTableWidgetItem,QSpinBox 
 from PyQt6.QtGui import QPixmap, QIcon
 from PyQt6.QtCore import Qt
+from datetime import date
 
 IMAGE_CACHE = {}
 from datetime import datetime, timedelta
@@ -189,6 +190,23 @@ def create_card(product):
         old_price_label.hide()
         
     main_layout.addWidget(price_container, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    btn_delete = QPushButton("Удалить")
+    btn_delete.setFixedSize(95, 32)
+    btn_delete.setStyleSheet("""
+        QPushButton {
+            background-color: #E74C3C;
+            color: white;
+            border-radius: 6px;
+            font-weight: bold;
+            border: none;
+        }
+        QPushButton:hover {
+            background-color: #C0392B;
+        }
+    """)
+    btn_delete.clicked.connect(lambda checked=False, p_id=product_id, p_name=product_name: getattr(card.window(), "delete_product", lambda *a: None)(p_id, p_name))
+    main_layout.addWidget(btn_delete, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
     
     card.setLayout(main_layout)
     card.setFixedHeight(135)
@@ -205,15 +223,256 @@ class MainWindow(QMainWindow):
         self.setup_ui()
         self.setup_role_interface()
 
+    def delete_product(self, product_id, product_name=""):
+        title = f"«{product_name}»" if product_name else f"ID {product_id}"
+
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("Подтверждение удаления")
+        msg_box.setText(f"Вы уверены, что хотите удалить товар {title}?")
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        btn_yes = msg_box.addButton("Да", QMessageBox.ButtonRole.YesRole)
+        btn_no = msg_box.addButton("Нет", QMessageBox.ButtonRole.NoRole)
+        msg_box.setDefaultButton(btn_no)
+        msg_box.exec()
+
+        if msg_box.clickedButton() != btn_yes:
+            return
+
+        conn = self.db.get_connection()
+        if conn is None:
+            QMessageBox.critical(self, "Ошибка БД", "Не удалось подключиться к базе данных.")
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'products'
+                ORDER BY ordinal_position
+            """)
+            cols = [row[0] for row in cursor.fetchall()]
+
+            id_col = "id_товара" if "id_товара" in cols else ("product_id" if "product_id" in cols else cols[0])
+            cursor.execute(f'DELETE FROM products WHERE "{id_col}" = %s', (product_id,))
+
+            conn.commit()
+            cursor.close()
+            conn.close()
+
+            self.load_products()
+            QMessageBox.information(self, "Успех", "Товар удалён")
+
+        except Exception as e:
+            conn.rollback()
+            conn.close()
+            err_text = str(e)
+            if "ForeignKeyViolation" in type(e).__name__ or getattr(e, "pgcode", "") == "23503" or "foreign key" in err_text.lower() or "внешнего ключа" in err_text.lower():
+                QMessageBox.warning(
+                    self,
+                    "Ошибка удаления",
+                    "Невозможно удалить товар: он используется в заказах или на складе (нарушение внешнего ключа)."
+                )
+            else:
+                QMessageBox.critical(self, "Ошибка", f"Не удалось удалить товар:\n{e}")
+
+
+    def confirm_order(self, user_id=None):
+        if self.cart_table.rowCount() == 0:
+            QMessageBox.warning(self, "Ошибка", "Корзина пуста! Добавьте товары перед оформлением заказа.")
+            return
+
+        if user_id is None:
+            user_id = getattr(self, "user_id", 1)
+
+        conn = self.db.get_connection()
+        if conn is None:
+            QMessageBox.critical(self, "Ошибка БД", "Не удалось подключиться к базе данных.")
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            for row in range(self.cart_table.rowCount()):
+                item_id = self.cart_table.item(row, 4)
+                item_qty = self.cart_table.item(row, 1)
+                if item_id is not None and item_qty is not None:
+                    product_id = int(item_id.text())
+                    quantity = int(item_qty.text())
+
+                    cursor.execute(
+                        'SELECT COALESCE(SUM("количество_на_складе"), 0) FROM stock_items WHERE "id_товара" = %s',
+                        (product_id,)
+                    )
+                    stock_row = cursor.fetchone()
+                    stock = stock_row[0] if stock_row else 0
+
+                    if stock < quantity:
+                        conn.rollback()
+                        cursor.close()
+                        conn.close()
+                        QMessageBox.critical(self, "Ошибка", f"Недостаточно товара (ID {product_id}) на складе")
+                        return
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS orders (
+                    order_id SERIAL PRIMARY KEY,
+                    order_date DATE,
+                    user_id INTEGER,
+                    status VARCHAR(50) DEFAULT 'Новый'
+                )
+            """)
+            cursor.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'Новый'")
+
+            cursor.execute(
+                "INSERT INTO orders (order_date, user_id, status) VALUES (%s, %s, %s) RETURNING order_id",
+                (date.today(), user_id, "Новый")
+            )
+            order_row = cursor.fetchone()
+            order_id = order_row[0] if order_row else 1
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS order_items (
+                    order_item_id SERIAL PRIMARY KEY,
+                    order_id INTEGER,
+                    stock_item_id INTEGER,
+                    quantity INTEGER,
+                    unit_price NUMERIC(10, 2)
+                )
+            """)
+
+            for row in range(self.cart_table.rowCount()):
+                item_id = self.cart_table.item(row, 4)
+                item_qty = self.cart_table.item(row, 1)
+                item_price = self.cart_table.item(row, 2)
+
+                if item_id is not None and item_qty is not None and item_price is not None:
+                    product_id = int(item_id.text())
+                    quantity = int(item_qty.text())
+                    unit_price = float(item_price.text())
+
+                    cursor.execute(
+                        "INSERT INTO order_items (order_id, stock_item_id, quantity, unit_price) VALUES (%s, %s, %s, %s)",
+                        (order_id, product_id, quantity, unit_price)
+                    )
+
+                    cursor.execute(
+                        'UPDATE stock_items SET "количество_на_складе" = "количество_на_складе" - %s WHERE "id_товара" = %s AND "количество_на_складе" >= %s',
+                        (quantity, product_id, quantity)
+                    )
+                    if cursor.rowcount == 0:
+                        QMessageBox.warning(self, "Ошибка", f"Нет остатков для товара (ID {product_id})")
+                        conn.rollback()
+                        cursor.close()
+                        conn.close()
+                        return
+
+            conn.commit()
+            cursor.close()
+            conn.close()
+
+            self.cart_table.setRowCount(0)
+            self.update_total()
+            self.load_products()
+            QMessageBox.information(self, "Заказ оформлен", f"Заказ №{order_id} успешно сохранён в БД!")
+
+        except Exception as e:
+            conn.rollback()
+            conn.close()
+            QMessageBox.critical(self, "Ошибка", f"Ошибка при сохранении заказа: {e}")
+
+
+
+
+
+
+    def add_to_cart(self, name, quantity, price, product_id):
+        row = self.cart_table.rowCount()
+        self.cart_table.insertRow(row)
+
+        total = round(quantity * price, 2)
+
+        self.cart_table.setItem(row, 0, QTableWidgetItem(str(name)))
+        self.cart_table.setItem(row, 1, QTableWidgetItem(str(quantity)))
+        self.cart_table.setItem(row, 2, QTableWidgetItem(str(price)))
+        self.cart_table.setItem(row, 3, QTableWidgetItem(str(total)))
+        self.cart_table.setItem(row, 4, QTableWidgetItem(str(product_id)))
+        def add_to_cart(self, name, quantity, price, product_id):
+            row = self.cart_table.rowCount()
+        self.cart_table.insertRow(row)
+        total = round(quantity * price, 2)
+
+        self.cart_table.setItem(row, 0, QTableWidgetItem(str(name)))
+        self.cart_table.setItem(row, 1, QTableWidgetItem(str(quantity)))
+        self.cart_table.setItem(row, 2, QTableWidgetItem(str(price)))
+        self.cart_table.setItem(row, 3, QTableWidgetItem(str(total)))
+        self.cart_table.setItem(row, 4, QTableWidgetItem(str(product_id)))
+        self.update_total()
+
+    def update_total(self):
+        if self.cart_table.rowCount() == 0:
+            self.total_label.setText("Итого: 0 ₽")
+            return
+
+        total = 0.0
+        for row in range(self.cart_table.rowCount()):
+            item = self.cart_table.item(row, 3)
+            if item is not None:
+                total += float(item.text())
+
+        formatted_total = int(total) if total.is_integer() else round(total, 2)
+        self.total_label.setText(f"Итого: {formatted_total} ₽")
+
+
+    def remove_from_cart(self):
+        row = self.cart_table.currentRow()
+        if row >= 0:
+            self.cart_table.removeRow(row)
+            self.update_total()
+        else:
+            QMessageBox.warning(self, "Удаление", "Выберите строку с товаром для удаления.")
+
+    def change_quantity(self):
+        row = self.cart_table.currentRow()
+        if row >= 0:
+            new_quantity = self.change_quantity_spin.value()
+            price_item = self.cart_table.item(row, 2)
+            if price_item is not None:
+                price = float(price_item.text())
+                new_total = round(new_quantity * price, 2)
+                formatted_total = int(new_total) if new_total.is_integer() else new_total
+
+                self.cart_table.setItem(row, 1, QTableWidgetItem(str(new_quantity)))
+                self.cart_table.setItem(row, 3, QTableWidgetItem(str(formatted_total)))
+                self.update_total()
+        else:
+            QMessageBox.warning(self, "Изменение количества", "Выберите строку с товаром в таблице.")
+
     def setup_ui(self):
-        self.setWindowTitle("Мир игрушек")
+
+        def setup_ui(self):
+            self.setWindowTitle("Мир игрушек")
         self.resize(1000, 650)  
         self.setWindowIcon(QIcon("resources/icon.ico"))
         
         self.setStyleSheet("""
             QMainWindow { background-color: #FFFFFF; }
             QWidget { font-family: 'Segoe UI', 'Calibri'; font-size: 14px; color: #000000; }
+            QMessageBox { background-color: #FFFFFF; }
+            QMessageBox QLabel { color: #000000; background-color: transparent; }
+            QMessageBox QPushButton {
+                background-color: #72B1A8;
+                color: #FFFFFF;
+                border-radius: 6px;
+                padding: 5px 15px;
+                min-width: 70px;
+                font-weight: bold;
+            }
+            QMessageBox QPushButton:hover {
+                background-color: #5E9E95;
+            }
         """)
+
         
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -276,7 +535,7 @@ class MainWindow(QMainWindow):
         self.btn_add_product.setStyleSheet(button_style)
         top_layout.addWidget(self.btn_add_product)
         
-        self.order_button = QPushButton("Оформить заказ")
+        self.order_button = QPushButton("Корзина")
         self.order_button.setFixedSize(130, 35)
         self.order_button.setStyleSheet(button_style)
         
@@ -354,25 +613,125 @@ class MainWindow(QMainWindow):
         catalog_layout.addWidget(self.scroll_area)
         
         self.stacked_widget.addWidget(self.catalog_page)
-        
-        self.product_card_page = QWidget()
-        product_layout = QVBoxLayout(self.product_card_page)
-        product_layout.addWidget(QLabel(" СТРАНИЦА: КАРТОЧКА ТОВАРА (Подробно)"))
-        product_layout.addStretch()
-        
-        self.stacked_widget.addWidget(self.product_card_page)
-        
+
+
         self.orders_page = QWidget()
         orders_layout = QVBoxLayout(self.orders_page)
-        orders_layout.addWidget(QLabel(" СТРАНИЦА: ЗАКАЗЫ ПОЛЬЗОВАТЕЛЯ"))
-        orders_layout.addStretch()
-        
+        orders_layout.addWidget(QLabel(" СТРАНИЦА: ЗАКАЗЫ ПОЛЬЗОВАТЕЛЯ (КОРЗИНА)"))
+
+        self.cart_table = QTableWidget()
+        self.cart_table.setColumnCount(5)
+        self.cart_table.setHorizontalHeaderLabels(["Наименование", "Количество", "Цена", "Сумма", "ID"])
+        self.cart_table.setColumnHidden(4, True)
+
+        v_header = self.cart_table.verticalHeader()
+        if v_header is not None:
+            v_header.setVisible(False)
+
+        header = self.cart_table.horizontalHeader()
+        if header is not None:
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        self.cart_table.setStyleSheet("""
+            QTableWidget {
+                background-color: #FFFFFF;
+                border: 1px solid #BDC3C7;
+                gridline-color: #E0E0E0;
+            }
+            QHeaderView::section {
+                background-color: #D2F3E7;
+                color: #2C3E50;
+                font-weight: bold;
+                padding: 6px;
+                border: 1px solid #BDC3C7;
+            }
+        """)
+
+        orders_layout.addWidget(self.cart_table)
+
+        bottom_cart_layout = QHBoxLayout()
+
+        self.total_label = QLabel("Итого: 0 ₽")
+        self.total_label.setStyleSheet("font-size: 18px; font-weight: bold; color: #2C3E50;")
+        bottom_cart_layout.addWidget(self.total_label)
+
+        bottom_cart_layout.addStretch()
+
+        self.change_quantity_spin = QSpinBox()
+        self.change_quantity_spin.setMinimum(1)
+        self.change_quantity_spin.setMaximum(999)
+        self.change_quantity_spin.setFixedSize(70, 35)
+        self.change_quantity_spin.setStyleSheet("""
+            QSpinBox {
+                background-color: #FFFFFF;
+                color: #2C3E50;
+                border: 1px solid #BDC3C7;
+                border-radius: 6px;
+                padding-left: 8px;
+            }
+        """)
+        bottom_cart_layout.addWidget(self.change_quantity_spin)
+
+        self.btn_change_quantity = QPushButton("Изменить")
+        self.btn_change_quantity.setFixedSize(110, 35)
+        self.btn_change_quantity.setStyleSheet("""
+            QPushButton {
+                background-color: #72B1A8;
+                color: white;
+                border-radius: 8px;
+                font-weight: bold;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #5E9E95;
+            }
+        """)
+        self.btn_change_quantity.clicked.connect(self.change_quantity)
+        bottom_cart_layout.addWidget(self.btn_change_quantity)
+
+        self.btn_remove_item = QPushButton("Удалить товар")
+        self.btn_remove_item.setFixedSize(150, 35)
+        self.btn_remove_item.setStyleSheet("""
+            QPushButton {
+                background-color: #E74C3C;
+                color: white;
+                border-radius: 8px;
+                font-weight: bold;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #C0392B;
+            }
+        """)
+        self.btn_remove_item.clicked.connect(self.remove_from_cart)
+        bottom_cart_layout.addWidget(self.btn_remove_item)
+
+        self.btn_confirm_order = QPushButton("Оформить заказ")
+        self.btn_confirm_order.setFixedSize(160, 35)
+        self.btn_confirm_order.setStyleSheet("""
+            QPushButton {
+                background-color: #27AE60;
+                color: white;
+                border-radius: 8px;
+                font-weight: bold;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #219150;
+            }
+        """)
+        self.btn_confirm_order.clicked.connect(lambda: self.confirm_order(getattr(self, "user_id", 1)))
+        bottom_cart_layout.addWidget(self.btn_confirm_order)
+        orders_layout.addLayout(bottom_cart_layout)
         self.stacked_widget.addWidget(self.orders_page)
-        
+
+
         self.switch_page(0)
+
         layout.addWidget(self.stacked_widget)
         
-        self.order_button.clicked.connect(lambda: self.switch_page(2))
+        self.order_button.clicked.connect(lambda: self.stacked_widget.setCurrentWidget(self.orders_page))
+
         
         self.setCentralWidget(central)
 
@@ -410,6 +769,8 @@ class MainWindow(QMainWindow):
         """)
 
         self.load_products()
+
+
 
 
 
@@ -540,7 +901,8 @@ class MainWindow(QMainWindow):
                     background-color: #5E9E95; 
                 }
             """)
-            btn_add.clicked.connect(lambda: QMessageBox.information(self, "Информационное сообщение", "Корзина будет подключена в РТ 19"))
+            btn_add.clicked.connect(self.handle_add_to_cart)
+
 
             btn_close = QPushButton("Закрыть")
             btn_close.setFixedSize(140, 35)
@@ -696,6 +1058,23 @@ class MainWindow(QMainWindow):
                 else:
                     self.quantity_spinbox.setMaximum(1)
                     self.quantity_spinbox.setEnabled(False)
+        def handle_add_to_cart(self):
+            p_name = str(self.product[1]) if len(self.product) > 1 else "Без названия"
+            variant_name = self.variant_combo.currentText()
+            full_name = f"{p_name} ({variant_name})" if variant_name else p_name
+
+            quantity = self.quantity_spinbox.value()
+            price = round(self.p_price * 0.75, 2) if self.p_price >= 1300 else self.p_price
+            product_id = self.p_id
+
+            parent_window = self.parent()
+            add_func = getattr(parent_window, "add_to_cart", None)
+            if callable(add_func):
+                add_func(full_name, quantity, price, product_id)
+                QMessageBox.information(self, "Корзина", f"Товар «{full_name}» ({quantity} шт.) добавлен в корзину!")
+                self.accept()
+
+
 
 
     
@@ -706,7 +1085,8 @@ class MainWindow(QMainWindow):
         elif index == 1:
             self.setWindowTitle("Мир игрушек — Карточка товара")
         elif index == 2:
-            self.setWindowTitle("Мир игрушек — Заказы")
+            self.setWindowTitle("Мир игрушек — Корзина")
+
 
     def go_back(self):
         current_index = self.stacked_widget.currentIndex()
