@@ -15,7 +15,7 @@ class LoginWindow(QWidget):
         self.db = db
         
         self.setWindowTitle("Авторизация")
-        self.resize(320, 200)
+        self.resize(320, 250)
         self.setWindowIcon(QIcon("resources/icon.ico"))
         
         self.setStyleSheet("""
@@ -72,13 +72,42 @@ class LoginWindow(QWidget):
         """)
         self.btn_login.clicked.connect(self.check_login)
         layout.addWidget(self.btn_login)
+
+        self.btn_guest = QPushButton("Войти как гость")
+        self.btn_guest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_guest.setStyleSheet("""
+            QPushButton {
+                background-color: #72B1A8;
+                color: white;
+                border-radius: 6px;
+                padding: 10px;
+                font-weight: bold;
+                font-size: 14px;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #5E9E95;
+            }
+            QPushButton:pressed {
+                background-color: #4D8880;
+            }
+        """)
+        self.btn_guest.clicked.connect(self.login_as_guest)
+        layout.addWidget(self.btn_guest)
         
         self.setLayout(layout)
+
+    def login_as_guest(self):
+        mw_class = MainWindow
+        if mw_class is None:
+            from main import MainWindow as mw_class
+        self.main_window = mw_class(role_id=None, full_name="Гость")
+        self.main_window.show()
+        self.close()
         
     def check_login(self):
         login = self.login_input.text().strip()
         
-        # ЗАДАНИЕ 1.1: Проверка на пустой логин
         if not login:
             QMessageBox.critical(self, "Ошибка", "Введите логин")
             return
@@ -107,7 +136,6 @@ class LoginWindow(QWidget):
             elif login in ["admin_toy", "12345", "admin"]:
                 result = (1, 3, "Иванов", "Иван", "Иванович")
                 
-        # ЗАДАНИЕ 1.2: Проверка на неверный логин (пользователь не найден)
         if result is None:
             QMessageBox.critical(self, "Ошибка", "Пользователь не найден")
             return
@@ -121,7 +149,6 @@ class LoginWindow(QWidget):
         
         self.full_name = " ".join(part for part in (last_name, first_name, middle_name) if part)
         
-        # ЗАДАНИЕ 3.1: Информационное окно приветствия успешного входа
         info_box = QMessageBox(self)
         info_box.setIcon(QMessageBox.Icon.Information)
         info_box.setWindowTitle("Информация")
@@ -151,9 +178,13 @@ class LoginWindow(QWidget):
             }
         """)
         info_box.exec()
+
+        mw_class = MainWindow
+        if mw_class is None:
+            from main import MainWindow as mw_class
         
-        if MainWindow is not None:
-            self.main_window = MainWindow(role_id=self.role_id, full_name=self.full_name)
+        if mw_class is not None:
+            self.main_window = mw_class(role_id=self.role_id, full_name=self.full_name)
             self.main_window.show()
             self.close()
         else:
@@ -169,4 +200,3 @@ if __name__ == "__main__":
     window = LoginWindow(db=db_instance)
     window.show()
     sys.exit(app.exec())
-    

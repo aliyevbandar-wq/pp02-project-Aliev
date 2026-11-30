@@ -4,7 +4,7 @@ import os
 os.environ["PGCLIENTENCODING"] = "utf-8"
 
 from database import Database
-from PyQt6.QtWidgets import QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QScrollArea, QPushButton, QComboBox, QLineEdit, QStackedWidget, QMessageBox,QListView,QDialog,QTableWidget,QHeaderView,QTableWidgetItem,QSpinBox 
+from PyQt6.QtWidgets import QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QScrollArea, QPushButton, QComboBox, QLineEdit, QStackedWidget, QMessageBox,QListView,QDialog,QTableWidget,QHeaderView,QTableWidgetItem,QSpinBox,QAbstractItemView,QDateEdit
 from PyQt6.QtGui import QPixmap, QIcon
 from PyQt6.QtCore import Qt
 from datetime import date
@@ -212,6 +212,414 @@ def create_card(product):
     card.setFixedHeight(135)
     card.mousePressEvent = lambda a0: getattr(card.window(), "open_product_card", lambda p: None)(product)
     return card
+
+class AddOrderDialog(QDialog):
+    def __init__(self, parent=None, db=None):
+        super().__init__(parent)
+        self.db = db
+        self.setWindowTitle("Добавить заказ")
+        self.resize(420, 320)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #FFFFFF;
+                font-family: 'Segoe UI', 'Calibri';
+            }
+            QLabel {
+                color: #2C3E50;
+                font-size: 14px;
+                font-weight: bold;
+            }
+            QComboBox, QDateEdit, QLineEdit {
+                background-color: #FFFFFF;
+                color: #2C3E50;
+                border: 1px solid #BDC3C7;
+                border-radius: 6px;
+                padding: 6px 10px;
+                font-size: 14px;
+            }
+            QPushButton {
+                background-color: #72B1A8;
+                color: white;
+                border-radius: 8px;
+                padding: 8px 16px;
+                font-weight: bold;
+                font-size: 14px;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #5E9E95;
+            }
+        """)
+        self.setup_ui()
+
+    def setup_ui(self):
+        self.resize(520, 520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(10)
+
+        title = QLabel("Оформление нового заказа")
+        title.setStyleSheet("font-size: 16px; font-weight: bold; color: #2C3E50;")
+        layout.addWidget(title)
+
+        layout.addWidget(QLabel("Клиент:"))
+        self.client_combo = QComboBox()
+        self.client_combo.setView(QListView())
+        self.load_clients()
+        layout.addWidget(self.client_combo)
+
+        layout.addWidget(QLabel("Дата заказа:"))
+        self.date_edit = QDateEdit()
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDate(date.today())
+        layout.addWidget(self.date_edit)
+
+        layout.addWidget(QLabel("Статус:"))
+        self.status_combo = QComboBox()
+        self.status_combo.setView(QListView())
+        self.status_combo.addItems(["Новый", "В обработке", "Завершён"])
+        self.status_combo.setCurrentIndex(0)
+        layout.addWidget(self.status_combo)
+
+        layout.addWidget(QLabel("Поиск товара:"))
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Поиск...")
+        self.search_input.textChanged.connect(self.load_products)
+        layout.addWidget(self.search_input)
+
+        self.products_table = QTableWidget()
+        self.products_table.setColumnCount(3)
+        self.products_table.setHorizontalHeaderLabels(["ID", "Наименование", "Цена"])
+        self.products_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        v_header = self.products_table.verticalHeader()
+        if v_header is not None:
+            v_header.setVisible(False)
+        h_header = self.products_table.horizontalHeader()
+        if h_header is not None:
+            h_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.products_table.setMaximumHeight(160)
+        self.products_table.setMaximumHeight(160)
+        self.products_table.setStyleSheet("""
+            QTableWidget {
+                background-color: #FFFFFF;
+                color: #2C3E50;
+                border: 1px solid #BDC3C7;
+                gridline-color: #E0E0E0;
+            }
+            QHeaderView::section {
+                background-color: #D2F3E7;
+                color: #2C3E50;
+                font-weight: bold;
+                padding: 6px;
+                border: 1px solid #BDC3C7;
+            }
+        """)
+        layout.addWidget(self.products_table)
+
+        layout.addWidget(self.products_table)
+
+        layout.addWidget(self.products_table)
+
+        layout.addWidget(QLabel("Размер:"))
+        self.size_combo = QComboBox()
+        self.size_combo.setView(QListView())
+        self.size_combo.addItems(["S", "M", "L", "XL"])
+        layout.addWidget(self.size_combo)
+        layout.addWidget(self.size_combo)
+
+        layout.addWidget(QLabel("Количество:"))
+        self.quantity_spinbox = QSpinBox()
+        self.quantity_spinbox.setMinimum(1)
+        self.quantity_spinbox.setMaximum(10)
+        self.quantity_spinbox.setStyleSheet("""
+            QSpinBox {
+                background-color: #FFFFFF;
+                color: #2C3E50;
+                border: 1px solid #BDC3C7;
+                border-radius: 6px;
+                padding: 6px 10px;
+                font-size: 14px;
+            }
+        """)
+        layout.addWidget(self.quantity_spinbox)
+
+        self.products_table.cellClicked.connect(self.on_product_selected)
+        layout.addWidget(self.quantity_spinbox)
+
+        self.btn_add_item = QPushButton("Добавить товар в заказ")
+        self.btn_add_item.clicked.connect(self.add_item_to_order)
+        layout.addWidget(self.btn_add_item)
+
+        self.products_table.cellClicked.connect(self.on_product_selected)
+
+
+        btn_layout = QHBoxLayout()
+
+
+        btn_layout = QHBoxLayout()
+
+
+        btn_layout = QHBoxLayout()
+        self.btn_save = QPushButton("Сохранить")
+        self.btn_save.clicked.connect(self.save_order)
+
+        self.btn_cancel = QPushButton("Отмена")
+        self.btn_cancel.setStyleSheet("background-color: #95A5A6; color: white; border-radius: 8px; padding: 8px 16px; font-weight: bold;")
+        self.btn_cancel.clicked.connect(self.reject)
+
+        btn_layout.addWidget(self.btn_save)
+        btn_layout.addWidget(self.btn_cancel)
+        layout.addLayout(btn_layout)
+
+        self.load_products()
+
+    def load_products(self, text=""):
+        if self.db is None:
+            return
+
+        search_text = self.search_input.text().strip() if hasattr(self, "search_input") else str(text).strip()
+        conn = self.db.get_connection()
+        if conn is None:
+            return
+
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT table_name FROM information_schema.tables 
+                WHERE table_schema = 'public'
+            """)
+            tables = [row[0] for row in cursor.fetchall()]
+            prod_table = "товары" if "товары" in tables else "products"
+
+            cursor.execute(f"""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = '{prod_table}'
+                ORDER BY ordinal_position
+            """)
+            p_cols = [row[0] for row in cursor.fetchall()]
+            id_col = p_cols[0]
+            name_col = next((c for c in p_cols if "наим" in c.lower() or "назв" in c.lower() or "name" in c.lower()), p_cols[1])
+            price_col = next((c for c in p_cols if "цен" in c.lower() or "price" in c.lower() or "стоим" in c.lower()), p_cols[-1])
+
+            query = f"""
+                SELECT "{id_col}", "{name_col}", "{price_col}"
+                FROM "{prod_table}"
+                WHERE "{name_col}" ILIKE %s
+                ORDER BY "{id_col}"
+            """
+            cursor.execute(query, (f"%{search_text}%",))
+            rows = cursor.fetchall()
+
+            self.products_table.setRowCount(len(rows))
+            for r_idx, row in enumerate(rows):
+                self.products_table.setItem(r_idx, 0, QTableWidgetItem(str(row[0])))
+                self.products_table.setItem(r_idx, 1, QTableWidgetItem(str(row[1])))
+                self.products_table.setItem(r_idx, 2, QTableWidgetItem(f"{float(row[2]):.2f} ₽"))
+
+            cursor.close()
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка БД", f"Ошибка поиска товаров:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+
+    def load_clients(self):
+        loaded = False
+        if self.db is not None:
+            conn = self.db.get_connection()
+            if conn is not None:
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                        SELECT table_name FROM information_schema.tables 
+                        WHERE table_schema = 'public'
+                    """)
+                    tables = [row[0] for row in cursor.fetchall()]
+
+                    if "users" in tables:
+                        cursor.execute("SELECT user_id, CONCAT_WS(' ', last_name, first_name) FROM users WHERE role_id IN (1, 3)")
+                        for user in cursor.fetchall():
+                            self.client_combo.addItem(user[1], user[0])
+                        loaded = self.client_combo.count() > 0
+                    elif "пользователи" in tables:
+                        cursor.execute("""
+                            SELECT column_name FROM information_schema.columns 
+                            WHERE table_name = 'пользователи'
+                            ORDER BY ordinal_position
+                        """)
+                        cols = [row[0] for row in cursor.fetchall()]
+                        id_col = cols[0]
+                        fio_col = next((c for c in cols if "фио" in c.lower() or "имя" in c.lower()), cols[1])
+                        cursor.execute(f'SELECT "{id_col}", "{fio_col}" FROM "пользователи"')
+                        for user in cursor.fetchall():
+                            self.client_combo.addItem(str(user[1]), user[0])
+                        loaded = self.client_combo.count() > 0
+
+                    cursor.close()
+                except Exception:
+                    loaded = False
+                finally:
+                    self.db.release_connection(conn)
+
+        if not loaded:
+            self.client_combo.addItem("Сидоров Сидор", 3)
+            self.client_combo.addItem("Петров Петр", 2)
+            self.client_combo.addItem("Иванов Иван", 1)
+
+    def save_order(self):
+        if self.db is None:
+            QMessageBox.critical(self, "Ошибка БД", "Нет подключения к базе данных.")
+            return
+
+        order_date = self.date_edit.date().toPyDate()
+        user_id = self.client_combo.currentData()
+        status = self.status_combo.currentText()
+
+        conn = self.db.get_connection()
+        if conn is None:
+            QMessageBox.critical(self, "Ошибка БД", "Не удалось получить соединение с БД.")
+            return
+
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO orders (order_date, user_id, status) VALUES (%s, %s, %s) RETURNING order_id",
+                (order_date, user_id, status)
+            )
+            row = cursor.fetchone()
+            order_id = row[0] if row else 1
+            conn.commit()
+            cursor.close()
+
+            QMessageBox.information(self, "Успех", f"Заказ добавлен (№{order_id})")
+            self.accept()
+
+        except Exception as e:
+            conn.rollback()
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось добавить заказ:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+    def on_product_selected(self, row, column):
+        id_item = self.products_table.item(row, 0)
+        if id_item is None:
+            return
+
+        product_id = int(id_item.text())
+        stock = 10
+
+        if self.db is not None:
+            conn = self.db.get_connection()
+            if conn is not None:
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                        SELECT table_name FROM information_schema.tables 
+                        WHERE table_schema = 'public'
+                    """)
+                    tables = [r[0] for r in cursor.fetchall()]
+
+                    if "stock_items" in tables:
+                        cursor.execute("""
+                            SELECT column_name FROM information_schema.columns 
+                            WHERE table_name = 'stock_items'
+                        """)
+                        s_cols = [r[0] for r in cursor.fetchall()]
+                        prod_fk = "product_id" if "product_id" in s_cols else "id_товара"
+                        qty_col = "quantity" if "quantity" in s_cols else ("stock" if "stock" in s_cols else "остаток")
+                        cursor.execute(f'SELECT COALESCE(SUM("{qty_col}"), 0) FROM stock_items WHERE "{prod_fk}" = %s', (product_id,))
+                        res = cursor.fetchone()
+                        if res and res[0] is not None and int(res[0]) > 0:
+                            stock = int(res[0])
+
+                    cursor.close()
+                except Exception:
+                    pass
+                finally:
+                    self.db.release_connection(conn)
+
+        self.quantity_spinbox.setMaximum(max(1, stock))
+    def add_item_to_order(self):
+        current_row = self.products_table.currentRow()
+        if current_row < 0:
+            QMessageBox.warning(self, "Внимание", "Сначала выберите товар в таблице поиска!")
+            return
+
+        if self.db is None:
+            QMessageBox.critical(self, "Ошибка БД", "Нет подключения к базе данных.")
+            return
+
+        id_item = self.products_table.item(current_row, 0)
+        price_item = self.products_table.item(current_row, 2)
+        if id_item is None or price_item is None:
+            return
+
+        product_id = int(id_item.text())
+        quantity = self.quantity_spinbox.value()
+        price_text = price_item.text().replace("₽", "").strip()
+        price = float(price_text)
+
+        conn = self.db.get_connection()
+        if conn is None:
+            QMessageBox.critical(self, "Ошибка БД", "Не удалось получить соединение с БД.")
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            if not getattr(self, "order_id", None):
+                order_date = self.date_edit.date().toPyDate()
+                user_id = self.client_combo.currentData()
+                status = self.status_combo.currentText()
+                cursor.execute(
+                    "INSERT INTO orders (order_date, user_id, status) VALUES (%s, %s, %s) RETURNING order_id",
+                    (order_date, user_id, status)
+                )
+                row = cursor.fetchone()
+                self.order_id = row[0] if row else 1
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'order_items'
+            """)
+            oi_cols = [r[0] for r in cursor.fetchall()]
+            prod_fk = "stock_item_id" if "stock_item_id" in oi_cols else "product_id"
+            price_col = "unit_price" if "unit_price" in oi_cols else "price"
+
+            target_id = product_id
+            if prod_fk == "stock_item_id":
+                cursor.execute("""
+                    SELECT column_name FROM information_schema.columns 
+                    WHERE table_name = 'stock_items'
+                    ORDER BY ordinal_position
+                """)
+                s_cols = [r[0] for r in cursor.fetchall()]
+                if s_cols:
+                    s_id_col = s_cols[0]
+                    s_prod_col = "product_id" if "product_id" in s_cols else "id_товара"
+                    cursor.execute(
+                        f'SELECT "{s_id_col}" FROM stock_items WHERE "{s_prod_col}" = %s LIMIT 1',
+                        (product_id,)
+                    )
+                    s_row = cursor.fetchone()
+                    if s_row:
+                        target_id = s_row[0]
+
+            cursor.execute(
+                f'INSERT INTO order_items (order_id, "{prod_fk}", quantity, "{price_col}") VALUES (%s, %s, %s, %s)',
+                (self.order_id, target_id, quantity, price)
+            )
+            conn.commit()
+            cursor.close()
+
+            QMessageBox.information(self, "Успех", "Товар добавлен в заказ")
+
+        except Exception as e:
+            conn.rollback()
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось добавить товар в заказ:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+
+
+
 
 
 class MainWindow(QMainWindow):
@@ -542,6 +950,11 @@ class MainWindow(QMainWindow):
         self.manager_button = QPushButton("Заказы (менеджер)")
         self.manager_button.setFixedSize(150, 35)
         self.manager_button.setStyleSheet(button_style)
+
+        self.btn_add_order = QPushButton("Добавить заказ")
+        self.btn_add_order.clicked.connect(self.open_add_order_dialog)
+        self.btn_add_order.setFixedSize(130, 35)
+        self.btn_add_order.setStyleSheet(button_style)
         
         self.admin_button = QPushButton("Админ-панель")
         self.admin_button.setFixedSize(120, 35)
@@ -549,7 +962,9 @@ class MainWindow(QMainWindow):
         
         top_layout.addWidget(self.order_button)
         top_layout.addWidget(self.manager_button)
+        top_layout.addWidget(self.btn_add_order)
         top_layout.addWidget(self.admin_button)
+
             
         self.btn_exit = QPushButton("Выход")
         self.btn_exit.setFixedSize(80, 35)
@@ -725,12 +1140,152 @@ class MainWindow(QMainWindow):
         orders_layout.addLayout(bottom_cart_layout)
         self.stacked_widget.addWidget(self.orders_page)
 
+        orders_layout.addLayout(bottom_cart_layout)
+
+        self.role_stack = QStackedWidget()
+
+        self.manager_page = QWidget()
+        manager_layout = QVBoxLayout(self.manager_page)
+        manager_title = QLabel("ПАНЕЛЬ МЕНЕДЖЕРА: ПРОСМОТР И УПРАВЛЕНИЕ ЗАКАЗАМИ")
+        manager_title.setStyleSheet("font-size: 16px; font-weight: bold; color: #2C3E50; padding: 8px; background-color: #EBF5FB; border-radius: 6px;")
+        manager_layout.addWidget(manager_title)
+
+        self.orders_table = QTableWidget()
+        self.orders_table.setColumnCount(4)
+        self.orders_table.setHorizontalHeaderLabels(["Дата", "ФИО клиента", "Сумма", "Статус"])
+        self.orders_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+
+        orders_v_header = self.orders_table.verticalHeader()
+        if orders_v_header is not None:
+            orders_v_header.setVisible(False)
+
+        orders_header = self.orders_table.horizontalHeader()
+        if orders_header is not None:
+            orders_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        self.orders_table.setStyleSheet("""
+            QTableWidget {
+                background-color: #FFFFFF;
+                border: 1px solid #BDC3C7;
+                gridline-color: #E0E0E0;
+            }
+            QHeaderView::section {
+                background-color: #D2F3E7;
+                color: #2C3E50;
+                font-weight: bold;
+                padding: 6px;
+                border: 1px solid #BDC3C7;
+            }
+        """)
+        manager_layout.addWidget(self.orders_table)
+        self.orders_table.cellClicked.connect(self.on_order_click)
+        manager_layout.addWidget(self.orders_table)
+        self.orders_table.cellClicked.connect(self.on_order_click)
+
+        self.details_title = QLabel("СОСТАВ ВЫБРАННОГО ЗАКАЗА:")
+        self.details_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #2C3E50; padding-top: 6px;")
+        manager_layout.addWidget(self.details_title)
+
+        self.order_details_table = QTableWidget()
+        self.order_details_table.setColumnCount(4)
+        self.order_details_table.setHorizontalHeaderLabels(["Товар", "Количество", "Цена", "Сумма"])
+        self.order_details_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+
+        details_v_header = self.order_details_table.verticalHeader()
+        if details_v_header is not None:
+            details_v_header.setVisible(False)
+
+        details_header = self.order_details_table.horizontalHeader()
+        if details_header is not None:
+            details_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        self.order_details_table.setStyleSheet("""
+            QTableWidget {
+                background-color: #FFFFFF;
+                border: 1px solid #BDC3C7;
+                gridline-color: #E0E0E0;
+            }
+            QHeaderView::section {
+                background-color: #D2F3E7;
+                color: #2C3E50;
+                font-weight: bold;
+                padding: 6px;
+                border: 1px solid #BDC3C7;
+            }
+        """)
+        manager_layout.addWidget(self.order_details_table)
+
+        details_bottom_layout = QHBoxLayout()
+
+        self.btn_delete_order_item = QPushButton("Удалить позицию")
+        self.btn_delete_order_item.setFixedSize(160, 35)
+        self.btn_delete_order_item.setStyleSheet("""
+            QPushButton {
+                background-color: #E74C3C;
+                color: white;
+                border-radius: 6px;
+                font-weight: bold;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #C0392B;
+            }
+        """)
+        self.btn_delete_order_item.clicked.connect(self.delete_order_item)
+        details_bottom_layout.addWidget(self.btn_delete_order_item)
+
+        details_bottom_layout.addStretch()
+
+        self.order_total_label = QLabel("Итого: 0 ₽")
+        self.order_total_label.setStyleSheet("font-size: 16px; font-weight: bold; color: #2C3E50; padding: 6px;")
+        details_bottom_layout.addWidget(self.order_total_label)
+
+        manager_layout.addLayout(details_bottom_layout)
+
+
+        self.admin_page = QWidget()
+        admin_layout = QVBoxLayout(self.admin_page)
+        admin_title = QLabel("ПАНЕЛЬ АДМИНИСТРАТОРА: УПРАВЛЕНИЕ ТОВАРАМИ И ПОЛЬЗОВАТЕЛЯМИ")
+        admin_title.setStyleSheet("font-size: 16px; font-weight: bold; color: #2C3E50; padding: 8px; background-color: #FEF9E7; border-radius: 6px;")
+        admin_layout.addWidget(admin_title)
+
+        admin_layout.addWidget(admin_title)
+        self.btn_edit_order = QPushButton("Редактировать заказ")
+        self.btn_edit_order.setFixedSize(180, 36)
+        self.btn_edit_order.setStyleSheet("""
+            QPushButton {
+                background-color: #72B1A8;
+                color: white;
+                border-radius: 8px;
+                font-weight: bold;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #5E9E95;
+            }
+        """)
+        admin_layout.addWidget(self.btn_edit_order)
+        admin_layout.addStretch()
+
+
+        self.role_stack.addWidget(self.manager_page)
+        self.role_stack.addWidget(self.admin_page)
+
+        orders_layout.addWidget(self.role_stack)
+
+        self.stacked_widget.addWidget(self.orders_page)
+
+
 
         self.switch_page(0)
 
         layout.addWidget(self.stacked_widget)
         
         self.order_button.clicked.connect(lambda: self.stacked_widget.setCurrentWidget(self.orders_page))
+        self.manager_button.clicked.connect(lambda: (self.stacked_widget.setCurrentWidget(self.orders_page), self.role_stack.setCurrentWidget(self.manager_page), self.load_orders()))
+        self.admin_button.clicked.connect(lambda: (self.stacked_widget.setCurrentWidget(self.orders_page), self.role_stack.setCurrentWidget(self.admin_page), self.load_orders()))
+
+
 
         
         self.setCentralWidget(central)
@@ -935,6 +1490,9 @@ class MainWindow(QMainWindow):
             quantity_label.setStyleSheet("color: #2C3E50; background: transparent;")
             layout.addWidget(quantity_label)
             layout.addWidget(self.quantity_spinbox)
+
+
+            
             
             btn_layout = QHBoxLayout()
             btn_layout.addWidget(btn_add)
@@ -1166,40 +1724,381 @@ class MainWindow(QMainWindow):
     def setup_role_interface(self):
         if self.role_id == 3:
             self.role_label.setText("Роль: Администратор")
-            self.admin_button.setVisible(True)
-            self.manager_button.setVisible(True)
-            self.order_button.setVisible(False)
-            self.btn_add_product.setVisible(True)
-            
+            self.admin_button.show()
+            self.manager_button.show()
+            self.btn_add_order.show()
+            self.order_button.hide()
+            self.btn_add_product.show()
+            if hasattr(self, "role_stack"):
+                self.role_stack.show()
+                self.role_stack.setCurrentIndex(1)
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.show()
+
         elif self.role_id == 2:
             self.role_label.setText("Роль: Менеджер")
-            self.manager_button.setVisible(True)
-            self.admin_button.setVisible(False)
-            self.order_button.setVisible(False)
-            self.btn_add_product.setVisible(True)
-            
+            self.manager_button.show()
+            self.btn_add_order.show()
+            self.admin_button.hide()
+            self.order_button.hide()
+            self.btn_add_product.show()
+            if hasattr(self, "role_stack"):
+                self.role_stack.show()
+                self.role_stack.setCurrentIndex(0)
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
+
         elif self.role_id == 1:
             self.role_label.setText("Роль: Клиент")
-            self.order_button.setVisible(True)
-            self.manager_button.setVisible(False)
-            self.admin_button.setVisible(False)
-            self.btn_add_product.setVisible(False)
-            
+            self.order_button.show()
+            self.manager_button.hide()
+            self.btn_add_order.hide()
+            self.admin_button.hide()
+            self.btn_add_product.hide()
+            if hasattr(self, "role_stack"):
+                self.role_stack.hide()
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
+
         else:
             self.role_label.setText("Роль: Гость")
-            self.order_button.setVisible(False)
-            self.manager_button.setVisible(False)
-            self.admin_button.setVisible(False)
-            self.btn_add_product.setVisible(False)
+            self.order_button.hide()
+            self.manager_button.hide()
+            self.btn_add_order.hide()
+            self.admin_button.hide()
+            self.btn_add_product.hide()
+            if hasattr(self, "role_stack"):
+                self.role_stack.hide()
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
 
-    def logout_user(self):
-        from login_window import LoginWindow
+        if self.role_id in (2, 3):
+            self.load_orders()
 
-        new_db_instance = Database()
+                
 
-        self.new_auth = LoginWindow(db=new_db_instance)
-        self.new_auth.show()
-        self.close()
+        elif self.role_id == 2:
+            self.role_label.setText("Роль: Менеджер")
+            self.manager_button.show()
+            self.btn_add_order.show()
+            self.admin_button.hide()
+            self.order_button.hide()
+            self.btn_add_product.show()
+            if hasattr(self, "role_stack"):
+                self.role_stack.show()
+                self.role_stack.setCurrentIndex(0)
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
+
+        elif self.role_id == 1:
+            self.role_label.setText("Роль: Клиент")
+            self.order_button.show()
+            self.manager_button.hide()
+            self.btn_add_order.hide()
+            self.admin_button.hide()
+            self.btn_add_product.hide()
+            if hasattr(self, "role_stack"):
+                self.role_stack.hide()
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
+
+        else:
+            self.role_label.setText("Роль: Гость")
+            self.order_button.hide()
+            self.manager_button.hide()
+            self.btn_add_order.hide()
+            self.admin_button.hide()
+            self.btn_add_product.hide()
+            if hasattr(self, "role_stack"):
+                self.role_stack.hide()
+            if hasattr(self, "btn_edit_order"):
+                self.btn_edit_order.hide()
+
+    def load_orders(self):
+        if not hasattr(self, "orders_table"):
+            return
+
+        conn = self.db.get_connection()
+        if conn is None:
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            cursor.execute("""
+                SELECT table_name FROM information_schema.tables 
+                WHERE table_schema = 'public'
+            """)
+            tables = [row[0] for row in cursor.fetchall()]
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'order_items'
+            """)
+            oi_cols = [row[0] for row in cursor.fetchall()]
+            price_col = "unit_price" if "unit_price" in oi_cols else "price"
+
+            if "users" in tables:
+                cursor.execute("""
+                    SELECT column_name FROM information_schema.columns 
+                    WHERE table_name = 'users'
+                """)
+                user_cols = [row[0] for row in cursor.fetchall()]
+                user_id_col = "id_пользователя" if "id_пользователя" in user_cols else user_cols[0]
+
+                query = f"""
+                    SELECT o.order_id, o.order_date,
+                           CONCAT_WS(' ', u.last_name, u.first_name, u.middle_name) AS full_name,
+                           COALESCE(SUM(oi.quantity * oi.{price_col}), 0) AS total,
+                           o.status
+                    FROM orders o
+                    LEFT JOIN users u ON o.user_id = u."{user_id_col}"
+                    LEFT JOIN order_items oi ON o.order_id = oi.order_id
+                    GROUP BY o.order_id, o.order_date, u.last_name, u.first_name, u.middle_name, o.status
+                    ORDER BY o.order_date DESC, o.order_id DESC
+                """
+            elif "пользователи" in tables:
+                cursor.execute("""
+                    SELECT column_name FROM information_schema.columns 
+                    WHERE table_name = 'пользователи'
+                    ORDER BY ordinal_position
+                """)
+                user_cols = [row[0] for row in cursor.fetchall()]
+                user_id_col = user_cols[0]
+                fio_col = next((c for c in user_cols if "фио" in c.lower() or "имя" in c.lower()), None)
+
+                if fio_col:
+                    query = f"""
+                        SELECT o.order_id, o.order_date,
+                               u."{fio_col}" AS full_name,
+                               COALESCE(SUM(oi.quantity * oi.{price_col}), 0) AS total,
+                               o.status
+                        FROM orders o
+                        LEFT JOIN "пользователи" u ON o.user_id = u."{user_id_col}"
+                        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+                        GROUP BY o.order_id, o.order_date, u."{fio_col}", o.status
+                        ORDER BY o.order_date DESC, o.order_id DESC
+                    """
+                else:
+                    query = f"""
+                        SELECT o.order_id, o.order_date,
+                               CONCAT_WS(' ', u.last_name, u.first_name, u.middle_name) AS full_name,
+                               COALESCE(SUM(oi.quantity * oi.{price_col}), 0) AS total,
+                               o.status
+                        FROM orders o
+                        LEFT JOIN "пользователи" u ON o.user_id = u."{user_id_col}"
+                        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+                        GROUP BY o.order_id, o.order_date, u.last_name, u.first_name, u.middle_name, o.status
+                        ORDER BY o.order_date DESC, o.order_id DESC
+                    """
+            else:
+                query = f"""
+                    SELECT o.order_id, o.order_date,
+                           'Клиент #' || COALESCE(o.user_id::text, '0') AS full_name,
+                           COALESCE(SUM(oi.quantity * oi.{price_col}), 0) AS total,
+                           o.status
+                    FROM orders o
+                    LEFT JOIN order_items oi ON o.order_id = oi.order_id
+                    GROUP BY o.order_id, o.order_date, o.user_id, o.status
+                    ORDER BY o.order_date DESC, o.order_id DESC
+                """
+
+            cursor.execute(query)
+            orders = cursor.fetchall()
+
+            self.orders_table.setRowCount(len(orders))
+
+            for row_idx, order in enumerate(orders):
+                order_id = order[0]
+                order_date = str(order[1]) if order[1] else ""
+                full_name = str(order[2]).strip() if order[2] and str(order[2]).strip() else "Неизвестный клиент"
+                total = f"{float(order[3]):.2f} ₽"
+                status = str(order[4]) if order[4] else "Новый"
+
+                date_item = QTableWidgetItem(order_date)
+                date_item.setData(Qt.ItemDataRole.UserRole, order_id)
+
+                self.orders_table.setItem(row_idx, 0, date_item)
+                self.orders_table.setItem(row_idx, 1, QTableWidgetItem(full_name))
+                self.orders_table.setItem(row_idx, 2, QTableWidgetItem(total))
+                self.orders_table.setItem(row_idx, 3, QTableWidgetItem(status))
+
+            cursor.close()
+
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось загрузить заказы:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+
+    def on_order_click(self, row, column):
+        item = self.orders_table.item(row, 0)
+        if item is None:
+            return
+        order_id = item.data(Qt.ItemDataRole.UserRole)
+        if order_id is None:
+            order_id = int(item.text())
+        self.load_order_details(order_id)
+        self.load_total(order_id)
+
+
+    def load_total(self, order_id):
+        if not order_id:
+            return
+
+        conn = self.db.get_connection()
+        if conn is None:
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'order_items'
+            """)
+            oi_cols = [row[0] for row in cursor.fetchall()]
+            price_col = "unit_price" if "unit_price" in oi_cols else "price"
+
+            cursor.execute(
+                f"SELECT COALESCE(SUM(quantity * {price_col}), 0) AS total FROM order_items WHERE order_id = %s",
+                (order_id,)
+            )
+            row = cursor.fetchone()
+            total = row[0] if row else 0
+
+            cursor.close()
+
+            if hasattr(self, "order_total_label"):
+                self.order_total_label.setText(f"Итого: {float(total):.2f} ₽")
+
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось рассчитать сумму заказа:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+
+
+    def delete_order_item(self):
+        current_row = self.order_details_table.currentRow()
+        if current_row < 0:
+            QMessageBox.warning(self, "Внимание", "Выберите позицию в таблице состава заказа для удаления!")
+            return
+
+        order_id = getattr(self, "current_order_id", None)
+        if not order_id:
+            return
+
+        name_item = self.order_details_table.item(current_row, 0)
+        oi_id = name_item.data(Qt.ItemDataRole.UserRole) if name_item is not None else None
+        if not oi_id:
+            return
+
+        conn = self.db.get_connection()
+        if conn is None:
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'order_items'
+                ORDER BY ordinal_position
+            """)
+            oi_cols = [row[0] for row in cursor.fetchall()]
+            oi_id_col = oi_cols[0]
+
+            cursor.execute(f'DELETE FROM order_items WHERE "{oi_id_col}" = %s', (oi_id,))
+            conn.commit()
+            cursor.close()
+
+            self.load_order_details(order_id)
+            self.load_total(order_id)
+            self.load_orders()
+
+        except Exception as e:
+            conn.rollback()
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось удалить позицию из заказа:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+    def open_add_order_dialog(self):
+        dialog = AddOrderDialog(self, db=self.db)
+        if dialog.exec():
+            self.load_orders()
+
+
+
+    def load_order_details(self, order_id):
+        if not order_id:
+            return
+
+        if hasattr(self, "details_title"):
+            self.details_title.setText(f"СОСТАВ ВЫБРАННОГО ЗАКАЗА (№{order_id}):")
+
+        conn = self.db.get_connection()
+        if conn is None:
+            QMessageBox.critical(self, "Ошибка БД", "Не удалось подключиться к базе данных.")
+            return
+
+        try:
+            cursor = conn.cursor()
+
+            cursor.execute("""
+                SELECT table_name FROM information_schema.tables 
+                WHERE table_schema = 'public'
+            """)
+            tables = [row[0] for row in cursor.fetchall()]
+
+            cursor.execute("""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = 'order_items'
+                ORDER BY ordinal_position
+            """)
+            oi_cols = [row[0] for row in cursor.fetchall()]
+            prod_fk = "stock_item_id" if "stock_item_id" in oi_cols else "product_id"
+            price_col = "unit_price" if "unit_price" in oi_cols else "price"
+
+            prod_table = "товары" if "товары" in tables else "products"
+            cursor.execute(f"""
+                SELECT column_name FROM information_schema.columns 
+                WHERE table_name = '{prod_table}'
+                ORDER BY ordinal_position
+            """)
+            p_cols = [row[0] for row in cursor.fetchall()]
+            p_id_col = p_cols[0]
+            p_name_col = next((c for c in p_cols if "наим" in c.lower() or "назв" in c.lower() or "name" in c.lower()), p_cols[1])
+
+            query = f"""
+                SELECT COALESCE(p."{p_name_col}", 'Товар удален') AS name,
+                       oi.quantity,
+                       oi."{price_col}",
+                       (oi.quantity * oi."{price_col}") AS total
+                FROM order_items oi
+                LEFT JOIN "{prod_table}" p ON oi."{prod_fk}" = p."{p_id_col}"
+                WHERE oi.order_id = %s
+            """
+            cursor.execute(query, (order_id,))
+            items = cursor.fetchall()
+
+            cursor.close()
+
+            self.order_details_table.setRowCount(len(items))
+            for row_idx, item in enumerate(items):
+                name = str(item[0]) if item[0] else "Товар удален"
+                qty = str(item[1])
+                price = f"{float(item[2]):.2f} ₽"
+                total = f"{float(item[3]):.2f} ₽"
+
+                self.order_details_table.setItem(row_idx, 0, QTableWidgetItem(name))
+                self.order_details_table.setItem(row_idx, 1, QTableWidgetItem(qty))
+                self.order_details_table.setItem(row_idx, 2, QTableWidgetItem(price))
+                self.order_details_table.setItem(row_idx, 3, QTableWidgetItem(total))
+
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка БД", f"Не удалось загрузить состав заказа:\n{e}")
+        finally:
+            self.db.release_connection(conn)
+
+
 
 
     def closeEvent(self, event):
@@ -1207,12 +2106,11 @@ class MainWindow(QMainWindow):
         msg_box.setIcon(QMessageBox.Icon.Warning)
         msg_box.setWindowTitle("Выход")
         msg_box.setText("Вы уверены, что хотите выйти?")
-        
-       
+
         yes_button = msg_box.addButton("Да", QMessageBox.ButtonRole.YesRole)
         no_button = msg_box.addButton("Нет", QMessageBox.ButtonRole.NoRole)
         msg_box.setDefaultButton(no_button)
-        
+
         msg_box.setStyleSheet("""
             QMessageBox {
                 background-color: #2C3E50;
@@ -1238,9 +2136,9 @@ class MainWindow(QMainWindow):
                 background-color: #1E8449;
             }
         """)
-        
+
         msg_box.exec()
-        
+
         if msg_box.clickedButton() == yes_button:
             try:
                 self.db.close_all()
@@ -1249,6 +2147,8 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+            
     
 
 if __name__ == "__main__":
@@ -1266,5 +2166,5 @@ if __name__ == "__main__":
     global_auth_window = LoginWindow(db=db_instance)
     global_auth_window.show()
     
-    sys.exit(app.exec())\
+    sys.exit(app.exec())
     
